@@ -7,28 +7,44 @@
 #include <algorithm>
 #include "geometry.h"
 
+/// @brief A point light source in the scene.
 struct Light {
-    Light(const Vec3f &p, const float i) : position(p), intensity(i) {}
-    Vec3f position;
-    float intensity;
+    Light(const Vec3f &p, const float i) : position(p), intensity(i) {}  ///< Construct from position and intensity.
+    Vec3f position;   ///< World-space position of the light.
+    float intensity;  ///< Light intensity multiplier (can exceed 1.0).
 };
 
+/// @brief Surface material properties governing how light interacts with geometry.
+///
+/// The albedo vector packs four weights: [diffuse, specular, reflect, refract].
+/// These blend the four color contributions in cast_ray's final return.
 struct Material {
-    Material(const float r, const Vec4f &a, const Vec3f &color, const float spec) : refractive_index(r), albedo(a), diffuse_color(color), specular_exponent(spec) {}
-    Material() : refractive_index(1), albedo(1,0,0,0), diffuse_color(), specular_exponent() {}
-    float refractive_index;
-    Vec4f albedo;
-    Vec3f diffuse_color;
-    float specular_exponent;
+    Material(const float r, const Vec4f &a, const Vec3f &color, const float spec)
+        : refractive_index(r), albedo(a), diffuse_color(color), specular_exponent(spec) {}  ///< Full constructor.
+    Material() : refractive_index(1), albedo(1,0,0,0), diffuse_color(), specular_exponent() {}  ///< Default: pure diffuse, air refractive index.
+    float refractive_index;   ///< Index of refraction (1.0 = air/vacuum, 1.5 = glass).
+    Vec4f albedo;             ///< Four weights: [diffuse, specular, reflect, refract].
+    Vec3f diffuse_color;      ///< Base color of the surface.
+    float specular_exponent;  ///< Phong specular exponent (higher = tighter highlight).
 };
 
+/// @brief A sphere primitive with position, radius, and material.
 struct Sphere {
-    Vec3f center;
-    float radius;
-    Material material;
+    Vec3f center;      ///< World-space center of the sphere.
+    float radius;      ///< Radius of the sphere.
+    Material material; ///< Surface material.
 
-    Sphere(const Vec3f &c, const float r, const Material &m) : center(c), radius(r), material(m) {}
+    Sphere(const Vec3f &c, const float r, const Material &m) : center(c), radius(r), material(m) {}  ///< Construct from center, radius, material.
 
+    /// @brief Test ray-sphere intersection using the geometric (projection) method.
+    /// @param orig   Ray origin.
+    /// @param dir    Ray direction (normalized).
+    /// @param t0     Output: distance along ray to nearest intersection (if hit).
+    /// @return true if the ray intersects the sphere in the forward direction.
+    ///
+    /// Projects the sphere center onto the ray, computes the perpendicular distance,
+    /// and solves for the near/far intersection points. Handles the case where the
+    /// ray origin is inside the sphere by falling back to the far intersection.
     bool ray_intersect(const Vec3f &orig, const Vec3f &dir, float &t0) const {
         Vec3f L = center - orig;
         float tca = L*dir;
@@ -43,11 +59,25 @@ struct Sphere {
     }
 };
 
+/// @brief Compute the reflection direction of incident ray I about surface normal N.
+/// @param I Incident ray direction (pointing toward the surface).
+/// @param N Surface normal at the hit point (normalized).
+/// @return Reflected ray direction.
 Vec3f reflect(const Vec3f &I, const Vec3f &N) {
     return I - N*2.f*(I*N);
 }
 
-Vec3f refract(const Vec3f &I, const Vec3f &N, const float eta_t, const float eta_i=1.f) { // Snell's law
+/// @brief Compute the refraction direction using Snell's law.
+/// @param I     Incident ray direction (pointing toward the surface).
+/// @param N     Surface normal at the hit point (normalized).
+/// @param eta_t Refractive index of the transmitted (entered) medium.
+/// @param eta_i Refractive index of the incident (exited) medium. Default: 1.0 (air).
+/// @return Refracted ray direction.
+///
+/// Handles rays entering from inside the object by swapping the media and flipping
+/// the normal. When total internal reflection occurs (k < 0), returns an arbitrary
+/// vector — this case has no physical meaning in the current implementation.
+Vec3f refract(const Vec3f &I, const Vec3f &N, const float eta_t, const float eta_i=1.f) {
     float cosi = - std::max(-1.f, std::min(1.f, I*N));
     if (cosi<0) return refract(I, -N, eta_i, eta_t); // if the ray comes from the inside the object, swap the air and the media
     float eta = eta_i / eta_t;
@@ -55,6 +85,18 @@ Vec3f refract(const Vec3f &I, const Vec3f &N, const float eta_t, const float eta
     return k<0 ? Vec3f(1,0,0) : I*eta + N*(eta*cosi - sqrtf(k)); // k<0 = total reflection, no ray to refract. I refract it anyways, this has no physical meaning
 }
 
+/// @brief Find the closest intersection of a ray with all scene geometry.
+/// @param orig     Ray origin.
+/// @param dir      Ray direction (normalized).
+/// @param spheres  List of spheres in the scene.
+/// @param hit      Output: world-space hit point.
+/// @param N        Output: surface normal at the hit point.
+/// @param material Output: material at the hit point.
+/// @return true if the ray hits any geometry within a reasonable distance.
+///
+/// Tests all spheres and a checkerboard ground plane (y = -4, bounded to
+/// |x| < 10, -30 < z < -10). The closest hit wins. The checkerboard procedurally
+/// generates a two-tone pattern by modulating diffuse_color based on world position.
 bool scene_intersect(const Vec3f &orig, const Vec3f &dir, const std::vector<Sphere> &spheres, Vec3f &hit, Vec3f &N, Material &material) {
     float spheres_dist = std::numeric_limits<float>::max();
     for (size_t i=0; i < spheres.size(); i++) {
@@ -81,6 +123,22 @@ bool scene_intersect(const Vec3f &orig, const Vec3f &dir, const std::vector<Sphe
     return std::min(spheres_dist, checkerboard_dist)<1000;
 }
 
+/// @brief Recursively trace a ray through the scene and compute its color.
+/// @param orig    Ray origin.
+/// @param dir     Ray direction (normalized).
+/// @param spheres List of spheres in the scene.
+/// @param lights  List of light sources.
+/// @param depth   Current recursion depth (default 0, max 4).
+/// @return RGB color contribution of this ray.
+///
+/// Combines four lighting components weighted by material albedo:
+///   1. Diffuse  — Lambertian shading from all visible lights
+///   2. Specular — Phong highlights from all visible lights
+///   3. Reflect  — Recursive reflection ray
+///   4. Refract  — Recursive refraction ray (Snell's law)
+///
+/// Shadow rays are cast toward each light; occluded lights are skipped.
+/// Returns a sky-blue background color on miss or when max depth is exceeded.
 Vec3f cast_ray(const Vec3f &orig, const Vec3f &dir, const std::vector<Sphere> &spheres, const std::vector<Light> &lights, size_t depth=0) {
     Vec3f point, N;
     Material material;
@@ -113,6 +171,14 @@ Vec3f cast_ray(const Vec3f &orig, const Vec3f &dir, const std::vector<Sphere> &s
     return material.diffuse_color * diffuse_light_intensity * material.albedo[0] + Vec3f(1., 1., 1.)*specular_light_intensity * material.albedo[1] + reflect_color*material.albedo[2] + refract_color*material.albedo[3];
 }
 
+/// @brief Render the scene to a PPM image file (out.ppm).
+/// @param spheres List of spheres in the scene.
+/// @param lights  List of light sources.
+///
+/// Casts one ray per pixel from the camera at origin (0,0,0) looking down -Z.
+/// Image is 1024x768 with a 60° vertical field of view. Uses OpenMP to
+/// parallelize across scanlines. Output is binary PPM (P6) with tone mapping
+/// (clamps HDR values >1.0 by normalizing by the max component).
 void render(const std::vector<Sphere> &spheres, const std::vector<Light> &lights) {
     const int   width    = 1024;
     const int   height   = 768;
@@ -143,6 +209,15 @@ void render(const std::vector<Sphere> &spheres, const std::vector<Light> &lights
     ofs.close();
 }
 
+/// @brief Entry point: defines the scene (materials, spheres, lights) and renders.
+///
+/// Scene composition:
+///   - Ivory sphere     (left, diffuse-dominant)
+///   - Glass sphere     (center, refractive)
+///   - Red rubber sphere (right, rough diffuse)
+///   - Mirror sphere    (far right, highly reflective)
+///   - Checkerboard ground plane at y = -4
+///   - Three point lights with varying positions and intensities
 int main() {
     Material      ivory(1.0, Vec4f(0.6,  0.3, 0.1, 0.0), Vec3f(0.4, 0.4, 0.3),   50.);
     Material      glass(1.5, Vec4f(0.0,  0.5, 0.1, 0.8), Vec3f(0.6, 0.7, 0.8),  125.);
@@ -164,4 +239,3 @@ int main() {
 
     return 0;
 }
-
