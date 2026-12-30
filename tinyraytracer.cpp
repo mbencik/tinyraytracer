@@ -74,17 +74,31 @@ Vec3f reflect(const Vec3f &I, const Vec3f &N) {
 /// @param eta_i Refractive index of the incident medium. Default: 1.0 (air).
 /// @return Refracted direction, or reflected direction if total internal reflection occurs.
 ///
-/// Uses Snell's law: sin(θt) = (ηi/ηt) · sin(θi).
-/// When sin(θt) > 1, refraction is physically impossible — total internal reflection
-/// occurs and the reflected direction is returned instead.
+/// Mathematical derivation from Snell's law:
+///
+///   Snell's law:  sin(θt) = (ηi/ηt) · sin(θi)
+///
+///   The transmitted direction has a component along the normal:
+///     cos(θt) = sqrt(1 - sin²(θt))
+///             = sqrt(1 - η²·sin²(θi))
+///             = sqrt(1 - η²·(1 - cos²(θi)))
+///
+///   where:  η = ηi/ηt (ratio of refractive indices)
+///           cos(θi) = -I·N  (cosine of incident angle, clamped to [-1,1])
+///
+///   Define:  sin²(θt) = η²·(1 - cos²(θi))
+///
+///   When sin²(θt) > 1, the square root for cos(θt) would be imaginary —
+///   no real solution exists. This is total internal reflection (TIR):
+///   the light cannot escape the denser medium and reflects instead.
 Vec3f refract(const Vec3f &I, const Vec3f &N, const float eta_t, const float eta_i=1.f) {
-    float cosi = -std::max(-1.f, std::min(1.f, I*N));
+    float cosi = -std::max(-1.f, std::min(1.f, I*N)); // cos(θi) = -I·N, clamped to [-1,1]
     if (cosi < 0) return refract(I, -N, eta_i, eta_t); // ray exits the object: swap media and flip normal
-    float eta = eta_i / eta_t;
-    float sin_theta_t_sq = eta*eta*(1 - cosi*cosi); // sin²(θt) from Snell's law
-    if (sin_theta_t_sq > 1.f) return reflect(I, N);  // TIR: sin > 1 is impossible, reflect instead
-    float cos_theta_t = sqrtf(1.f - sin_theta_t_sq);
-    return I*eta + N*(eta*cosi - cos_theta_t);
+    float eta = eta_i / eta_t;                          // η = ηi/ηt
+    float sin_theta_t_sq = eta*eta*(1 - cosi*cosi);     // sin²(θt) = η²·(1 - cos²(θi))
+    if (sin_theta_t_sq > 1.f) return reflect(I, N);     // TIR: sin²(θt) > 1 is impossible
+    float cos_theta_t = sqrtf(1.f - sin_theta_t_sq);    // cos(θt) = sqrt(1 - sin²(θt))
+    return I*eta + N*(eta*cosi - cos_theta_t);          // transmitted direction
 }
 
 /// @brief Find the closest intersection of a ray with all scene geometry.
