@@ -67,22 +67,38 @@ Vec3f reflect(const Vec3f &I, const Vec3f &N) {
     return I - N*2.f*(I*N);
 }
 
-/// @brief Compute the refraction direction using Snell's law.
+/// @brief Compute the transmitted ray direction when light crosses a material boundary.
 /// @param I     Incident ray direction (pointing toward the surface).
 /// @param N     Surface normal at the hit point (normalized).
-/// @param eta_t Refractive index of the transmitted (entered) medium.
-/// @param eta_i Refractive index of the incident (exited) medium. Default: 1.0 (air).
-/// @return Refracted ray direction.
+/// @param eta_t Refractive index of the transmitted medium.
+/// @param eta_i Refractive index of the incident medium. Default: 1.0 (air).
+/// @return Refracted direction, or reflected direction if total internal reflection occurs.
 ///
-/// Handles rays entering from inside the object by swapping the media and flipping
-/// the normal. When total internal reflection occurs (k < 0), returns an arbitrary
-/// vector — this case has no physical meaning in the current implementation.
+/// Mathematical derivation from Snell's law:
+///
+///   Snell's law:  sin(θt) = (ηi/ηt) · sin(θi)
+///
+///   The transmitted direction has a component along the normal:
+///     cos(θt) = sqrt(1 - sin²(θt))
+///             = sqrt(1 - η²·sin²(θi))
+///             = sqrt(1 - η²·(1 - cos²(θi)))
+///
+///   where:  η = ηi/ηt (ratio of refractive indices)
+///           cos(θi) = -I·N  (cosine of incident angle, clamped to [-1,1])
+///
+///   Define:  sin²(θt) = η²·(1 - cos²(θi))
+///
+///   When sin²(θt) > 1, the square root for cos(θt) would be imaginary —
+///   no real solution exists. This is total internal reflection (TIR):
+///   the light cannot escape the denser medium and reflects instead.
 Vec3f refract(const Vec3f &I, const Vec3f &N, const float eta_t, const float eta_i=1.f) {
-    float cosi = - std::max(-1.f, std::min(1.f, I*N));
-    if (cosi<0) return refract(I, -N, eta_i, eta_t); // if the ray comes from the inside the object, swap the air and the media
-    float eta = eta_i / eta_t;
-    float k = 1 - eta*eta*(1 - cosi*cosi);
-    return k<0 ? Vec3f(1,0,0) : I*eta + N*(eta*cosi - sqrtf(k)); // k<0 = total reflection, no ray to refract. I refract it anyways, this has no physical meaning
+    float cosi = -std::max(-1.f, std::min(1.f, I*N)); // cos(θi) = -I·N, clamped to [-1,1]
+    if (cosi < 0) return refract(I, -N, eta_i, eta_t); // ray exits the object: swap media and flip normal
+    float eta = eta_i / eta_t;                          // η = ηi/ηt
+    float sin_theta_t_sq = eta*eta*(1 - cosi*cosi);     // sin²(θt) = η²·(1 - cos²(θi))
+    if (sin_theta_t_sq > 1.f) return reflect(I, N);     // TIR: sin²(θt) > 1 is impossible
+    float cos_theta_t = sqrtf(1.f - sin_theta_t_sq);    // cos(θt) = sqrt(1 - sin²(θt))
+    return I*eta + N*(eta*cosi - cos_theta_t);          // transmitted direction
 }
 
 /// @brief Find the closest intersection of a ray with all scene geometry.
