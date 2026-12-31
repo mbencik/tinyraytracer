@@ -107,9 +107,14 @@ Vec3f reflect(const Vec3f &I, const Vec3f &N) {
 ///   When sin²(θt) > 1, the square root for cos(θt) would be imaginary —
 ///   no real solution exists. This is total internal reflection (TIR):
 ///   the light cannot escape the denser medium and reflects instead.
+///
+///   Note on recursion: the self-call for rays exiting the object can happen
+///   at most once. Flipping N negates I·N, which negates cosi. Since the
+///   recursive call requires cosi < 0, the next call sees cosi > 0 and
+///   terminates. Maximum recursion depth: 1.
 Vec3f refract(const Vec3f &I, const Vec3f &N, const float eta_t, const float eta_i=1.f) {
     float cosi = -std::max(-1.f, std::min(1.f, I*N)); // cos(θi) = -I·N, clamped to [-1,1]
-    if (cosi < 0) return refract(I, -N, eta_i, eta_t); // ray exits the object: swap media and flip normal
+    if (cosi < 0) return refract(I, -N, eta_i, eta_t); // ray exits object: flip N negates cosi, so this runs at most once
     float eta = eta_i / eta_t;                          // η = ηi/ηt
     float sin_theta_t_sq = eta*eta*(1 - cosi*cosi);     // sin²(θt) = η²·(1 - cos²(θi))
     if (sin_theta_t_sq > 1.f) return reflect(I, N);     // TIR: sin²(θt) > 1 is impossible
