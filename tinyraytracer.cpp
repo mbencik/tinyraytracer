@@ -7,6 +7,22 @@
 #include <algorithm>
 #include "geometry.h"
 
+// --- Ray tracing parameters ---
+constexpr float EPSILON   = 1e-3f;  // Offset along normal to avoid self-intersection; also min |dir.y| for plane intersection
+constexpr int   MAX_DEPTH = 4;      // Maximum recursion depth for reflection/refraction rays
+constexpr float MAX_DIST  = 1000.f; // Distance beyond which a ray is considered a miss
+const     Vec3f BACKGROUND(0.2f, 0.7f, 0.8f); // Sky color returned on miss or max depth reached
+
+// --- Checkerboard ground plane ---
+constexpr float PLANE_Y        = -4.f;   // Plane equation: y = PLANE_Y
+constexpr float PLANE_X_BOUND  = 10.f;   // Visible extent: |x| < PLANE_X_BOUND
+constexpr float PLANE_Z_NEAR   = -10.f;  // Visible extent: z < PLANE_Z_NEAR (closer to camera)
+constexpr float PLANE_Z_FAR    = -30.f;  // Visible extent: z > PLANE_Z_FAR (farther from camera)
+constexpr float CHECKER_SCALE  = 0.5f;   // World units per checkerboard tile
+constexpr float CHECKER_BIAS   = 1000.f; // Added to x before int cast to keep pattern index positive
+const     Vec3f CHECKER_COLOR_A(0.3f, 0.3f, 0.3f); // Light tile color
+const     Vec3f CHECKER_COLOR_B(0.3f, 0.2f, 0.1f); // Dark tile color
+
 /// @brief A point light source in the scene.
 struct Light {
     Light(const Vec3f &p, const float i) : position(p), intensity(i) {}  ///< Construct from position and intensity.
@@ -110,9 +126,10 @@ Vec3f refract(const Vec3f &I, const Vec3f &N, const float eta_t, const float eta
 /// @param material Output: material at the hit point.
 /// @return true if the ray hits any geometry within a reasonable distance.
 ///
-/// Tests all spheres and a checkerboard ground plane (y = -4, bounded to
-/// |x| < 10, -30 < z < -10). The closest hit wins. The checkerboard procedurally
-/// generates a two-tone pattern by modulating diffuse_color based on world position.
+/// Tests all spheres and a checkerboard ground plane (y = PLANE_Y, bounded to
+/// |x| < PLANE_X_BOUND, PLANE_Z_FAR < z < PLANE_Z_NEAR). The closest hit wins.
+/// The checkerboard procedurally generates a two-tone pattern by modulating
+/// diffuse_color based on world position.
 bool scene_intersect(const Vec3f &orig, const Vec3f &dir, const std::vector<Sphere> &spheres, Vec3f &hit, Vec3f &N, Material &material) {
     float spheres_dist = std::numeric_limits<float>::max();
     for (size_t i=0; i < spheres.size(); i++) {
@@ -126,17 +143,17 @@ bool scene_intersect(const Vec3f &orig, const Vec3f &dir, const std::vector<Sphe
     }
 
     float checkerboard_dist = std::numeric_limits<float>::max();
-    if (fabs(dir.y)>1e-3)  {
-        float d = -(orig.y+4)/dir.y; // the checkerboard plane has equation y = -4
+    if (fabs(dir.y)>EPSILON)  {
+        float d = -(orig.y - PLANE_Y)/dir.y; // ray-plane intersection: plane at y = PLANE_Y
         Vec3f pt = orig + dir*d;
-        if (d>0 && fabs(pt.x)<10 && pt.z<-10 && pt.z>-30 && d<spheres_dist) {
+        if (d>0 && fabs(pt.x)<PLANE_X_BOUND && pt.z<PLANE_Z_NEAR && pt.z>PLANE_Z_FAR && d<spheres_dist) {
             checkerboard_dist = d;
             hit = pt;
             N = Vec3f(0,1,0);
-            material.diffuse_color = (int(.5*hit.x+1000) + int(.5*hit.z)) & 1 ? Vec3f(.3, .3, .3) : Vec3f(.3, .2, .1);
+            material.diffuse_color = (int(CHECKER_SCALE*hit.x+CHECKER_BIAS) + int(CHECKER_SCALE*hit.z)) & 1 ? CHECKER_COLOR_A : CHECKER_COLOR_B;
         }
     }
-    return std::min(spheres_dist, checkerboard_dist)<1000;
+    return std::min(spheres_dist, checkerboard_dist)<MAX_DIST;
 }
 
 /// @brief Recursively trace a ray through the scene and compute its color.
@@ -144,7 +161,7 @@ bool scene_intersect(const Vec3f &orig, const Vec3f &dir, const std::vector<Sphe
 /// @param dir     Ray direction (normalized).
 /// @param spheres List of spheres in the scene.
 /// @param lights  List of light sources.
-/// @param depth   Current recursion depth (default 0, max 4).
+/// @param depth   Current recursion depth (default 0, max MAX_DEPTH).
 /// @return RGB color contribution of this ray.
 ///
 /// Combines four lighting components weighted by material albedo:
@@ -159,23 +176,31 @@ Vec3f cast_ray(const Vec3f &orig, const Vec3f &dir, const std::vector<Sphere> &s
     Vec3f point, N;
     Material material;
 
-    if (depth>4 || !scene_intersect(orig, dir, spheres, point, N, material)) {
-        return Vec3f(0.2, 0.7, 0.8); // background color
+    if (depth>MAX_DEPTH || !scene_intersect(orig, dir, spheres, point, N, material)) {
+        return BACKGROUND;
     }
 
-    Vec3f reflect_dir = reflect(dir, N).normalize();
-    Vec3f refract_dir = refract(dir, N, material.refractive_index).normalize();
-    Vec3f reflect_orig = reflect_dir*N < 0 ? point - N*1e-3 : point + N*1e-3; // offset the original point to avoid occlusion by the object itself
-    Vec3f refract_orig = refract_dir*N < 0 ? point - N*1e-3 : point + N*1e-3;
-    Vec3f reflect_color = cast_ray(reflect_orig, reflect_dir, spheres, lights, depth + 1);
-    Vec3f refract_color = cast_ray(refract_orig, refract_dir, spheres, lights, depth + 1);
+    Vec3f reflect_color = Vec3f();
+    Vec3f refract_color = Vec3f();
+
+    if (material.albedo[2] > 0) {
+        Vec3f reflect_dir = reflect(dir, N).normalize();
+        Vec3f reflect_orig = reflect_dir*N < 0 ? point - N*EPSILON : point + N*EPSILON; // offset to avoid self-occlusion
+        reflect_color = cast_ray(reflect_orig, reflect_dir, spheres, lights, depth + 1);
+    }
+
+    if (material.albedo[3] > 0) {
+        Vec3f refract_dir = refract(dir, N, material.refractive_index).normalize();
+        Vec3f refract_orig = refract_dir*N < 0 ? point - N*EPSILON : point + N*EPSILON;
+        refract_color = cast_ray(refract_orig, refract_dir, spheres, lights, depth + 1);
+    }
 
     float diffuse_light_intensity = 0, specular_light_intensity = 0;
     for (size_t i=0; i<lights.size(); i++) {
         Vec3f light_dir      = (lights[i].position - point).normalize();
         float light_distance = (lights[i].position - point).norm();
 
-        Vec3f shadow_orig = light_dir*N < 0 ? point - N*1e-3 : point + N*1e-3; // checking if the point lies in the shadow of the lights[i]
+        Vec3f shadow_orig = light_dir*N < 0 ? point - N*EPSILON : point + N*EPSILON; // checking if the point lies in the shadow of the lights[i]
         Vec3f shadow_pt, shadow_N;
         Material tmpmaterial;
         if (scene_intersect(shadow_orig, light_dir, spheres, shadow_pt, shadow_N, tmpmaterial) && (shadow_pt-shadow_orig).norm() < light_distance)
@@ -232,7 +257,7 @@ void render(const std::vector<Sphere> &spheres, const std::vector<Light> &lights
 ///   - Glass sphere     (center, refractive)
 ///   - Red rubber sphere (right, rough diffuse)
 ///   - Mirror sphere    (far right, highly reflective)
-///   - Checkerboard ground plane at y = -4
+///   - Checkerboard ground plane at y = PLANE_Y
 ///   - Three point lights with varying positions and intensities
 int main() {
     Material      ivory(1.0, Vec4f(0.6,  0.3, 0.1, 0.0), Vec3f(0.4, 0.4, 0.3),   50.);
