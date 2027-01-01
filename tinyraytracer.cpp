@@ -249,7 +249,7 @@ void render(const std::vector<Sphere> &spheres, const std::vector<Light> &lights
         float max = std::max(c[0], std::max(c[1], c[2]));
         if (max>1) c = c*(1./max);
         for (size_t j = 0; j<3; j++) {
-            ofs << (char)(255 * std::max(0.f, std::min(1.f, framebuffer[i][j])));
+            ofs.put(static_cast<char>(255 * std::max(0.f, std::min(1.f, framebuffer[i][j]))));
         }
     }
     ofs.close();
