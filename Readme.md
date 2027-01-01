@@ -105,6 +105,67 @@ On open, the editor will compile & run the program as well as open the resulting
 - **Header-only math** — `geometry.h` provides just enough vector math, nothing more
 - **Readable over clever** — the code prioritizes clarity for educational purposes
 
+## What You'll Learn
+
+### Vector math & C++ templates (`geometry.h`)
+- **Template specialization** — one generic `vec<DIM,T>` interface, specialized implementations for 2D/3D/4D with named fields
+- **Operator overloading** — dot product and scalar multiplication sharing `operator*`; `operator[]` for indexed access alongside `.x/.y/.z`
+- **Const-correctness** — `norm() const` enables calling on const references; mutable vs const `operator[]`
+- **Assertions as preconditions** — `assert(i < DIM)` catches out-of-bounds access at development time
+
+### Ray-object intersection
+- **Geometric projection method** — project sphere center onto ray, use Pythagorean theorem to find intersection distances (avoids quadratic formula)
+- **Near/far solutions** — two intersection points from `tca ± thc`; fallback to far hit when ray origin is inside sphere
+- **Ray-plane intersection** — solving `d = -(orig.y - plane_y) / dir.y` for axis-aligned planes
+- **Closest-hit tracking** — iterate all objects, keep minimum distance as the visible surface
+
+### Reflection & refraction physics
+- **Reflection formula** — `I - 2(I·N)N`: subtract twice the normal component from the incident ray
+- **Snell's law** — `sin(θt) = (ηi/ηt)·sin(θi)`: light bends at material boundaries; full derivation in code comments
+- **Total Internal Reflection** — when `sin²(θt) > 1`, refraction is impossible; the ray reflects instead
+- **Recursion bound proof** — flipping the normal negates the dot product, so `refract()` self-recursion runs at most once
+- **Floating-point clamping** — `std::max(-1, std::min(1, x))` prevents `sqrt` of negative values from FP drift
+
+### Recursive ray tracing
+- **Depth-capped recursion** — `MAX_DEPTH` prevents infinite bouncing between parallel mirrors
+- **Conditional recursion** — skip reflection/refraction rays when material albedo weight is zero (avoids wasted computation)
+- **Self-intersection avoidance** — offset ray origin by `EPSILON` along the normal so rays don't hit the surface they just left
+- **Shadow rays** — cast toward each light; if geometry blocks the path, skip that light's contribution
+
+### Lighting models
+- **Lambertian diffuse** — `max(0, N·L)`: brightness proportional to cosine of surface-normal/light angle
+- **Phong specular** — `pow(max(0, R·V), exponent)`: shiny highlights from reflection-view alignment
+- **Material albedo as blend weights** — `Vec4f [diffuse, specular, reflect, refract]` mixes four lighting components
+- **Multiple light accumulation** — sum contributions from all sources in a loop
+
+### Camera & image generation
+- **Perspective projection** — `dir_z = -height / (2·tan(fov/2))`: field of view controls focal length
+- **Pixel-to-ray mapping** — convert screen coordinates `(i, j)` to normalized world-space ray directions
+- **Tone mapping** — normalize by max RGB component when values exceed 1.0 (simple HDR clamping)
+- **Binary PPM output** — P6 format with raw byte writes via `ofs.put()`
+- **OpenMP parallelization** — `#pragma omp parallel for` gives free multi-threading across scanlines
+
+### Procedural texturing
+- **Checkerboard from world position** — `(int(scale·x + bias) + int(scale·z)) & 1` generates a two-tone pattern without texture files
+- **Bounded regions** — limit plane extent with `|x| < bound` and `z_near < z < z_far`
+
+### C++ best practices
+- **Named constants** — `constexpr` block eliminates magic numbers; single source of truth for tunable parameters
+- **RAII** — `std::vector` and `std::ofstream` manage their own resources
+- **Header-only templates** — no separate `.cpp` needed for template definitions
+- **Doxygen documentation** — `/// @brief`, `@param`, `@return` make the code self-documenting
+
+## What's NOT Covered (next steps)
+
+| Topic | Why it matters |
+|---|---|
+| **Acceleration structures** (BVH, octrees) | Current code is O(n) per ray — won't scale to complex scenes |
+| **Triangle meshes** | Only spheres and planes — real models need triangles |
+| **Texture mapping** | UV coordinates and image textures — only procedural patterns here |
+| **Global illumination** (path tracing) | Current model is direct lighting only — no color bleeding, caustics |
+| **Anti-aliasing** | One ray per pixel causes jagged edges — needs supersampling |
+| **Depth of field** | Everything is in focus — no aperture simulation |
+
 ## References
 
 - Original project: [ssloy/tinyraytracer](https://github.com/ssloy/tinyraytracer)
